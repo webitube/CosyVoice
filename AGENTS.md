@@ -73,6 +73,25 @@ Equivalent direct commands are:
 
 Both upstream servers bind to `0.0.0.0`. Do not expose them to an untrusted network without access control and TLS.
 
+## Voice blending
+
+The web UI exposes a `Voice blend` inference mode with three methods:
+
+- `Embedding interpolation`: blends the 192-dimensional CAM++ speaker embeddings
+  from Voice A and Voice B (linear or SLERP, normalized) and feeds the result to
+  the flow decoder and LLM speaker conditioning. The prompt tokens/text can come
+  from Voice A, Voice B, or be dropped for cross-lingual conditioning.
+- `Voice conversion`: synthesizes with Voice A, then runs voice conversion with
+  Voice B as the target prompt.
+- `Audio concatenation`: joins the Voice A and Voice B prompt clips with a pause
+  and uses the combined prompt transcript.
+
+The reusable helpers live in `cosyvoice/cli/voice_blend.py`. The `CosyVoice` class
+provides `extract_spk_embedding`, `blend_spk_embeddings`, `add_blended_spk`,
+`inference_zero_shot_blend`, `inference_vc_blend`, and `inference_zero_shot_concat`.
+For CosyVoice 3, cross-lingual conditioning still requires the
+`You are a helpful assistant.<|endofprompt|>` prefix in the synthesis text.
+
 ## Development and validation
 
 - Keep `.venv`, `pretrained_models`, generated audio, and model caches out of commits.

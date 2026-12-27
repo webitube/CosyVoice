@@ -33,6 +33,7 @@ inference_mode_list = [
     "3s quick clone",
     "Cross-lingual clone",
     "Natural language control",
+    "Voice blend",
 ]
 instruct_dict = {
     "Pre-trained voice": "1. Select a pre-trained voice\n2. Click the generate audio button",
@@ -41,8 +42,25 @@ instruct_dict = {
     "Cross-lingual clone": "1. Select a prompt audio file or record prompt audio, note it should not exceed 30s; "
     "if both are provided, the prompt audio file takes priority\n2. Click the generate audio button",
     "Natural language control": "1. Select a pre-trained voice\n2. Enter the instruct text\n3. Click the generate audio button",
+    "Voice blend": "1. Provide prompt audio for Voice A (top row) and Voice B (Voice B row)\n"
+    "2. Enter prompt text for Voice A and Voice B as needed\n"
+    "3. Choose a blend method and adjust its options\n"
+    "4. Click the generate audio button\n"
+    "Note: for CosyVoice 3, cross-lingual conditioning requires the "
+    "'You are a helpful assistant.<|endofprompt|>' prefix in the synthesis text",
 }
 stream_mode_list = [("No", False), ("Yes", True)]
+blend_method_list = [
+    "Embedding interpolation",
+    "Voice conversion",
+    "Audio concatenation",
+]
+blend_interp_method_list = [("Linear", "linear"), ("SLERP", "slerp")]
+blend_prompt_source_list = [
+    ("Voice A (prompt tokens + text)", "a"),
+    ("Voice B (prompt tokens + text)", "b"),
+    ("Cross-lingual (no prompt tokens)", "cross_lingual"),
+]
 spk_label_map = {
     "中文女": "Chinese Female",
     "中文男": "Chinese Male",
@@ -68,6 +86,16 @@ def change_instruction(mode_checkbox_group):
     return instruct_dict[mode_checkbox_group]
 
 
+def update_blend_visibility(mode_checkbox_group, blend_method):
+    is_blend = mode_checkbox_group == "Voice blend"
+    return (
+        gr.update(visible=is_blend),
+        gr.update(visible=is_blend),
+        gr.update(visible=is_blend and blend_method == "Embedding interpolation"),
+        gr.update(visible=is_blend and blend_method == "Audio concatenation"),
+    )
+
+
 def generate_audio(
     tts_text,
     mode_checkbox_group,
@@ -79,6 +107,14 @@ def generate_audio(
     seed,
     stream,
     speed,
+    prompt_text_b,
+    prompt_wav_upload_b,
+    prompt_wav_record_b,
+    blend_method,
+    blend_weight,
+    blend_interp_method,
+    blend_prompt_source,
+    blend_pause,
 ):
     if prompt_wav_upload is not None:
         prompt_wav = prompt_wav_upload
@@ -141,6 +177,81 @@ def generate_audio(
             gr.Info(
                 "You are using 3s quick clone mode, pre-trained voice/instruct text will be ignored!"
             )
+
+    if mode_checkbox_group == "Voice blend":
+        if prompt_wav_upload_b is not None:
+            prompt_wav_b = prompt_wav_upload_b
+        elif prompt_wav_record_b is not None:
+            prompt_wav_b = prompt_wav_record_b
+        else:
+            prompt_wav_b = None
+        if prompt_wav is None or prompt_wav_b is None:
+            gr.Warning(
+                "Voice blend mode requires prompt audio for both Voice A and Voice B"
+            )
+            yield (cosyvoice.sample_rate, default_data)
+            return
+        for label, wav in (("Voice A", prompt_wav), ("Voice B", prompt_wav_b)):
+            if torchaudio.info(wav).sample_rate < prompt_sr:
+                gr.Warning(
+                    "{} prompt audio sample rate {} is lower than {}".format(
+                        label, torchaudio.info(wav).sample_rate, prompt_sr
+                    )
+                )
+                yield (cosyvoice.sample_rate, default_data)
+                return
+        if blend_method == "Embedding interpolation":
+            logging.info("get embedding interpolation blend request")
+            set_all_random_seed(seed)
+            if blend_prompt_source == "a":
+                blend_prompt_text = prompt_text
+            elif blend_prompt_source == "b":
+                blend_prompt_text = prompt_text_b
+            else:
+                blend_prompt_text = ""
+            for i in cosyvoice.inference_zero_shot_blend(
+                tts_text,
+                blend_prompt_text,
+                prompt_wav,
+                prompt_wav_b,
+                weight_a=blend_weight,
+                blend_method=blend_interp_method,
+                prompt_source=blend_prompt_source,
+                stream=stream,
+                speed=speed,
+            ):
+                yield (cosyvoice.sample_rate, i["tts_speech"].numpy().flatten())
+        elif blend_method == "Voice conversion":
+            logging.info("get voice conversion blend request")
+            set_all_random_seed(seed)
+            for i in cosyvoice.inference_vc_blend(
+                tts_text,
+                prompt_text,
+                prompt_wav,
+                prompt_wav_b,
+                stream=stream,
+                speed=speed,
+            ):
+                yield (cosyvoice.sample_rate, i["tts_speech"].numpy().flatten())
+        else:
+            logging.info("get audio concatenation blend request")
+            set_all_random_seed(seed)
+            try:
+                for i in cosyvoice.inference_zero_shot_concat(
+                    tts_text,
+                    prompt_text,
+                    prompt_text_b,
+                    prompt_wav,
+                    prompt_wav_b,
+                    pause_sec=blend_pause,
+                    stream=stream,
+                    speed=speed,
+                ):
+                    yield (cosyvoice.sample_rate, i["tts_speech"].numpy().flatten())
+            except ValueError as e:
+                gr.Warning(str(e))
+                yield (cosyvoice.sample_rate, default_data)
+        return
 
     if mode_checkbox_group == "Pre-trained voice":
         logging.info("get sft inference request")
@@ -235,6 +346,61 @@ def main():
             placeholder="Please enter prompt text matching the prompt audio content; automatic recognition is not supported yet...",
             value="",
         )
+        with gr.Group(visible=False) as blend_method_group:
+            gr.Markdown(
+                "Voice A uses the prompt audio and prompt text above. Voice B uses the fields below. "
+                "See the Steps panel for details on each blend method."
+            )
+            blend_method = gr.Radio(
+                choices=blend_method_list,
+                label="Voice blend method",
+                value=blend_method_list[0],
+            )
+        with gr.Group(visible=False) as blend_voice_b_group:
+            with gr.Row():
+                prompt_wav_upload_b = gr.Audio(
+                    sources="upload",
+                    type="filepath",
+                    label="Voice B: select prompt audio file, note the sample rate should be at least 16kHz",
+                )
+                prompt_wav_record_b = gr.Audio(
+                    sources="microphone",
+                    type="filepath",
+                    label="Voice B: record prompt audio",
+                )
+            prompt_text_b = gr.Textbox(
+                label="Voice B: enter prompt text",
+                lines=1,
+                placeholder="Please enter prompt text matching Voice B prompt audio content...",
+                value="",
+            )
+        with gr.Group(visible=False) as blend_embedding_group:
+            with gr.Row():
+                blend_weight = gr.Slider(
+                    minimum=0.0,
+                    maximum=1.0,
+                    value=0.5,
+                    step=0.05,
+                    label="Voice A weight (embedding interpolation)",
+                )
+                blend_interp_method = gr.Radio(
+                    choices=blend_interp_method_list,
+                    label="Embedding interpolation method",
+                    value=blend_interp_method_list[0][1],
+                )
+                blend_prompt_source = gr.Radio(
+                    choices=blend_prompt_source_list,
+                    label="Prompt tokens source (embedding interpolation)",
+                    value=blend_prompt_source_list[0][1],
+                )
+        with gr.Group(visible=False) as blend_concat_group:
+            blend_pause = gr.Number(
+                value=0.3,
+                label="Pause between Voice A and Voice B clips in seconds (audio concatenation)",
+                minimum=0.0,
+                maximum=5.0,
+                step=0.1,
+            )
         instruct_text = gr.Textbox(
             label="Enter instruct text",
             lines=1,
@@ -262,6 +428,14 @@ def main():
                 seed,
                 stream,
                 speed,
+                prompt_text_b,
+                prompt_wav_upload_b,
+                prompt_wav_record_b,
+                blend_method,
+                blend_weight,
+                blend_interp_method,
+                blend_prompt_source,
+                blend_pause,
             ],
             outputs=[audio_output],
         )
@@ -269,6 +443,26 @@ def main():
             fn=change_instruction,
             inputs=[mode_checkbox_group],
             outputs=[instruction_text],
+        )
+        mode_checkbox_group.change(
+            fn=update_blend_visibility,
+            inputs=[mode_checkbox_group, blend_method],
+            outputs=[
+                blend_method_group,
+                blend_voice_b_group,
+                blend_embedding_group,
+                blend_concat_group,
+            ],
+        )
+        blend_method.change(
+            fn=update_blend_visibility,
+            inputs=[mode_checkbox_group, blend_method],
+            outputs=[
+                blend_method_group,
+                blend_voice_b_group,
+                blend_embedding_group,
+                blend_concat_group,
+            ],
         )
     demo.queue(max_size=4, default_concurrency_limit=2)
     demo.launch(server_name="0.0.0.0", server_port=args.port)

@@ -178,6 +178,109 @@ Please see the demo website for details.
 python3 webui.py --port 50000 --model_dir pretrained_models/CosyVoice-300M
 ```
 
+#### Voice blending
+
+CosyVoice can blend two reference voices into a new third voice. The web UI exposes
+this under the **Voice blend** inference mode: the top prompt audio/text row is
+**Voice A**, and the fields in the **Voice B** group are **Voice B**. Three methods
+are available.
+
+1. **Embedding interpolation** (best quality and control)
+
+   Extract the 192-dimensional CAM++ speaker embeddings from Voice A and Voice B,
+   blend them mathematically, and pass the combined vector to the flow-matching
+   decoder and the LLM speaker conditioning. Set the **Voice A weight** slider (for
+   example `0.6` means 60% Voice A and 40% Voice B), choose **Linear** or **SLERP**
+   interpolation, and choose which voice supplies the prompt speech tokens and
+   prompt text:
+
+   - **Voice A / Voice B**: use that voice's prompt tokens, acoustic prompt, and
+     prompt text. This keeps the selected voice's pacing and cadence while the
+     blended embedding controls timbre.
+   - **Cross-lingual**: drop the prompt text and prompt speech tokens from the LLM
+     and use Voice A's acoustic prompt. For CosyVoice 3, the synthesis text must
+     still contain the `You are a helpful assistant.<|endofprompt|>` prefix.
+
+   The blended embedding is L2-normalized. If the two embeddings are nearly
+   antiparallel and cancel out, the code falls back to Voice A's embedding.
+
+2. **Voice conversion** (two-step blend)
+
+   First synthesize the text with Voice A (using Voice A's prompt audio and prompt
+   text, or cross-lingual conditioning when the prompt text is empty), then run
+   CosyVoice voice conversion with Voice B as the target prompt. Voice A supplies
+   the rhythm, phrasing, and pronunciation; Voice B supplies the timbre. The first
+   step is non-streaming because the full intermediate clip is needed; the final
+   voice-conversion step can stream.
+
+3. **Audio concatenation** (quickest experiment)
+
+   Stitch the Voice A and Voice B prompt clips into one reference wav with a short
+   pause (default `0.3` seconds) and use the combined prompt transcript. CosyVoice
+   averages the speaker embedding across the whole reference clip. The concatenated
+   prompt audio must stay within the 30-second prompt limit.
+
+For CosyVoice 3, any cross-lingual conditioning path (the **Cross-lingual** prompt
+source, or an empty prompt text) requires the
+`You are a helpful assistant.<|endofprompt|>` prefix in the synthesis text.
+
+Once you find a blend you like, generate a clean reference clip and reuse it as a
+normal prompt audio for low-latency streaming. For embedding interpolation you can
+also save the blended voice as a reusable zero-shot preset:
+
+``` python
+import sys
+import torchaudio
+sys.path.append('third_party/Matcha-TTS')
+from cosyvoice.cli.cosyvoice import AutoModel
+
+cosyvoice = AutoModel(model_dir='pretrained_models/Fun-CosyVoice3-0.5B')
+
+# Method 1: embedding interpolation
+for i, j in enumerate(cosyvoice.inference_zero_shot_blend(
+        '你好。',
+        'You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。',
+        './asset/zero_shot_prompt.wav',
+        './asset/cross_lingual_prompt.wav',
+        weight_a=0.6,
+        blend_method='slerp',
+        prompt_source='a')):
+    torchaudio.save('blend_embedding_{}.wav'.format(i), j['tts_speech'], cosyvoice.sample_rate)
+
+# Save the blended embedding as a reusable zero-shot preset
+cosyvoice.add_blended_spk(
+    'You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。',
+    './asset/zero_shot_prompt.wav',
+    './asset/cross_lingual_prompt.wav',
+    'my_blended_spk',
+    weight_a=0.6,
+    blend_method='slerp')
+cosyvoice.save_spkinfo()
+
+# Method 2: two-step voice conversion blend
+for i, j in enumerate(cosyvoice.inference_vc_blend(
+        '你好。',
+        'You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。',
+        './asset/zero_shot_prompt.wav',
+        './asset/cross_lingual_prompt.wav')):
+    torchaudio.save('blend_vc_{}.wav'.format(i), j['tts_speech'], cosyvoice.sample_rate)
+
+# Method 3: sequential audio concatenation
+for i, j in enumerate(cosyvoice.inference_zero_shot_concat(
+        '你好。',
+        'You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。',
+        'You are a helpful assistant.<|endofprompt|>And then later on, fully acquiring that company.',
+        './asset/zero_shot_prompt.wav',
+        './asset/cross_lingual_prompt.wav',
+        pause_sec=0.3)):
+    torchaudio.save('blend_concat_{}.wav'.format(i), j['tts_speech'], cosyvoice.sample_rate)
+```
+
+The blending helpers live in `cosyvoice/cli/voice_blend.py` (`blend_embeddings`,
+`combine_prompt_texts`, `concatenate_audio_files`). The `CosyVoice` class exposes
+`extract_spk_embedding`, `blend_spk_embeddings`, `add_blended_spk`,
+`inference_zero_shot_blend`, `inference_vc_blend`, and `inference_zero_shot_concat`.
+
 #### Advanced Usage
 
 For advanced users, we have provided training and inference scripts in `examples/libritts`.

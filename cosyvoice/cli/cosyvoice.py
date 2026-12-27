@@ -20,6 +20,7 @@ from modelscope import snapshot_download
 import torch
 from cosyvoice.cli.frontend import CosyVoiceFrontEnd
 from cosyvoice.cli.model import CosyVoiceModel, CosyVoice2Model, CosyVoice3Model
+from cosyvoice.cli.voice_blend import blend_embeddings, combine_prompt_texts, concatenate_audio_files, save_waveform_to_temp_wav
 from cosyvoice.utils.file_utils import logging
 from cosyvoice.utils.class_utils import get_model_type
 
@@ -76,6 +77,104 @@ class CosyVoice:
 
     def save_spkinfo(self):
         torch.save(self.frontend.spk2info, '{}/spk2info.pt'.format(self.model_dir))
+
+    def extract_spk_embedding(self, prompt_wav):
+        return self.frontend._extract_spk_embedding(prompt_wav)
+
+    def blend_spk_embeddings(self, prompt_wav_a, prompt_wav_b, weight_a=0.5, method='linear'):
+        emb_a = self.frontend._extract_spk_embedding(prompt_wav_a)
+        emb_b = self.frontend._extract_spk_embedding(prompt_wav_b)
+        return blend_embeddings(emb_a, emb_b, weight_a=weight_a, method=method)
+
+    def add_blended_spk(self, prompt_text, prompt_wav_a, prompt_wav_b, zero_shot_spk_id,
+                        weight_a=0.5, blend_method='linear', prompt_source='a'):
+        """Store a blended voice as a reusable zero-shot speaker preset.
+
+        Call ``save_spkinfo()`` afterwards to persist the preset to ``spk2info.pt``.
+        """
+        assert zero_shot_spk_id != '', 'do not use empty zero_shot_spk_id'
+        if prompt_source not in ('a', 'b', 'cross_lingual'):
+            raise ValueError("prompt_source must be 'a', 'b' or 'cross_lingual', got '{}'".format(prompt_source))
+        prompt_text = prompt_text or ''
+        prompt_wav = prompt_wav_b if prompt_source == 'b' else prompt_wav_a
+        model_input = self.frontend.frontend_zero_shot('', prompt_text, prompt_wav, self.sample_rate, '')
+        del model_input['text']
+        del model_input['text_len']
+        blended_embedding = self.blend_spk_embeddings(prompt_wav_a, prompt_wav_b, weight_a=weight_a, method=blend_method)
+        model_input['llm_embedding'] = blended_embedding
+        model_input['flow_embedding'] = blended_embedding
+        self.frontend.spk2info[zero_shot_spk_id] = model_input
+        return True
+
+    def inference_zero_shot_blend(self, tts_text, prompt_text, prompt_wav_a, prompt_wav_b,
+                                  weight_a=0.5, blend_method='linear', prompt_source='a',
+                                  stream=False, speed=1.0, text_frontend=True):
+        """Synthesize with a speaker embedding interpolated from two reference voices.
+
+        ``prompt_source`` selects which voice supplies the prompt speech tokens and
+        acoustic prompt: ``'a'``, ``'b'``, or ``'cross_lingual'`` (drops the prompt
+        text and prompt speech tokens from the LLM). When ``prompt_text`` is empty,
+        cross-lingual conditioning is used regardless of ``prompt_source``.
+        """
+        if prompt_source not in ('a', 'b', 'cross_lingual'):
+            raise ValueError("prompt_source must be 'a', 'b' or 'cross_lingual', got '{}'".format(prompt_source))
+        prompt_text = prompt_text or ''
+        blended_embedding = self.blend_spk_embeddings(prompt_wav_a, prompt_wav_b, weight_a=weight_a, method=blend_method)
+        use_cross_lingual = prompt_source == 'cross_lingual' or prompt_text.strip() == ''
+        prompt_wav = prompt_wav_b if prompt_source == 'b' else prompt_wav_a
+        prompt_text = self.frontend.text_normalize(prompt_text, split=False, text_frontend=text_frontend)
+        for i in tqdm(self.frontend.text_normalize(tts_text, split=True, text_frontend=text_frontend)):
+            if use_cross_lingual:
+                model_input = self.frontend.frontend_cross_lingual(i, prompt_wav, self.sample_rate, '')
+            else:
+                model_input = self.frontend.frontend_zero_shot(i, prompt_text, prompt_wav, self.sample_rate, '')
+            model_input['llm_embedding'] = blended_embedding
+            model_input['flow_embedding'] = blended_embedding
+            start_time = time.time()
+            logging.info('synthesis text {}'.format(i))
+            for model_output in self.model.tts(**model_input, stream=stream, speed=speed):
+                speech_len = model_output['tts_speech'].shape[1] / self.sample_rate
+                logging.info('yield speech len {}, rtf {}'.format(speech_len, (time.time() - start_time) / speech_len))
+                yield model_output
+                start_time = time.time()
+
+    def inference_vc_blend(self, tts_text, prompt_text, prompt_wav_a, prompt_wav_b,
+                           stream=False, speed=1.0, text_frontend=True):
+        """Two-step voice blend: synthesize with voice A, then convert to voice B."""
+        prompt_text = prompt_text or ''
+        speech_chunks = []
+        if prompt_text.strip() == '':
+            for model_output in self.inference_cross_lingual(tts_text, prompt_wav_a, stream=False, speed=1.0, text_frontend=text_frontend):
+                speech_chunks.append(model_output['tts_speech'])
+        else:
+            for model_output in self.inference_zero_shot(tts_text, prompt_text, prompt_wav_a, stream=False, speed=1.0, text_frontend=text_frontend):
+                speech_chunks.append(model_output['tts_speech'])
+        if len(speech_chunks) == 0:
+            return
+        source_speech = torch.cat(speech_chunks, dim=1)
+        source_wav = save_waveform_to_temp_wav(source_speech, self.sample_rate)
+        try:
+            for model_output in self.inference_vc(source_wav, prompt_wav_b, stream=stream, speed=speed):
+                yield model_output
+        finally:
+            if os.path.exists(source_wav):
+                os.remove(source_wav)
+
+    def inference_zero_shot_concat(self, tts_text, prompt_text_a, prompt_text_b, prompt_wav_a, prompt_wav_b,
+                                   pause_sec=0.3, stream=False, speed=1.0, text_frontend=True):
+        """Blend two voices by concatenating their prompt audio into one reference clip."""
+        combined_wav = concatenate_audio_files(prompt_wav_a, prompt_wav_b, pause_sec=pause_sec)
+        prompt_text = combine_prompt_texts(prompt_text_a, prompt_text_b)
+        try:
+            if prompt_text == '':
+                for model_output in self.inference_cross_lingual(tts_text, combined_wav, stream=stream, speed=speed, text_frontend=text_frontend):
+                    yield model_output
+            else:
+                for model_output in self.inference_zero_shot(tts_text, prompt_text, combined_wav, stream=stream, speed=speed, text_frontend=text_frontend):
+                    yield model_output
+        finally:
+            if os.path.exists(combined_wav):
+                os.remove(combined_wav)
 
     def inference_sft(self, tts_text, spk_id, stream=False, speed=1.0, text_frontend=True):
         for i in tqdm(self.frontend.text_normalize(tts_text, split=True, text_frontend=text_frontend)):

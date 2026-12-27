@@ -46,7 +46,7 @@ Download or resume them with:
 .venv\Scripts\python.exe download_models.py
 ```
 
-The ttsfrd resource is downloaded, but its bundled Windows-incompatible Linux wheel should not be installed on Windows. The project can fall back to wetext or basic text normalization.
+The ttsfrd resource is downloaded, but its bundled Windows-incompatible Linux wheel should not be installed on Windows. The project can fall back to wetext or basic text normalization. `wetext==0.2.1` bundles its FST models in the wheel, so no ModelScope download is needed at startup.
 
 ## Running the server
 
@@ -105,5 +105,5 @@ is missing.
 ## Known limitations
 
 - The Matcha-TTS submodule must be initialized or HyperPyYAML loading fails with `ModuleNotFoundError: No module named 'matcha'`.
-- On this Windows setup, ModelScope returned HTTP 403 for some `pengzhendong/wetext` files. CosyVoice then uses its basic normalization fallback; this is an upstream download issue, not a missing CosyVoice model file.
+- `wetext==0.0.4` fetched its FST models from ModelScope at startup and could fail with HTTP 403 when ModelScope rate-limited the download. The pinned `wetext==0.2.1` bundles the models in the wheel and avoids that download.
 - The Windows requirements install CPU `onnxruntime`; PyTorch can still use CUDA when available.

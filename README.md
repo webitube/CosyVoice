@@ -134,7 +134,7 @@ snapshot_download('FunAudioLLM/CosyVoice-ttsfrd', local_dir='pretrained_models/C
 
 Optionally, you can unzip `ttsfrd` resource and install `ttsfrd` package for better text normalization performance.
 
-Notice that this step is not necessary. If you do not install `ttsfrd` package, we will use wetext by default.
+Notice that this step is not necessary. If you do not install `ttsfrd` package, we will use wetext by default. The pinned `wetext==0.2.1` bundles its FST models in the wheel, so it does not download models from ModelScope at startup.
 
 ``` sh
 cd pretrained_models/CosyVoice-ttsfrd/

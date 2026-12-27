@@ -113,7 +113,13 @@ Use the setuptools pin and `--no-build-isolation` Whisper installation shown abo
 
 ### `no frontend is available` / wetext HTTP 403
 
-This can happen when ModelScope refuses files for `pengzhendong/wetext`. CosyVoice falls back to basic text normalization. The downloaded ttsfrd resource is optional, and its bundled wheel is Linux-only; do not force that wheel onto Windows.
+`wetext==0.0.4` downloaded its FST models from ModelScope at startup and could fail with HTTP 403 when ModelScope rate-limited the request. The pinned `wetext==0.2.1` bundles the models in the wheel, so reinstall the requirements to pick it up:
+
+```bat
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+If wetext still cannot load, CosyVoice falls back to basic text normalization. The downloaded ttsfrd resource is optional, and its bundled wheel is Linux-only; do not force that wheel onto Windows.
 
 ### CUDA or ONNX provider warnings
 

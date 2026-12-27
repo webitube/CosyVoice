@@ -23,6 +23,7 @@ from cosyvoice.cli.model import CosyVoiceModel, CosyVoice2Model, CosyVoice3Model
 from cosyvoice.cli.voice_blend import blend_embeddings, combine_prompt_texts, concatenate_audio_files, save_waveform_to_temp_wav
 from cosyvoice.utils.file_utils import logging
 from cosyvoice.utils.class_utils import get_model_type
+from cosyvoice.utils.common import ensure_cosyvoice3_prefix
 
 
 class CosyVoice:
@@ -78,6 +79,20 @@ class CosyVoice:
     def save_spkinfo(self):
         torch.save(self.frontend.spk2info, '{}/spk2info.pt'.format(self.model_dir))
 
+    def _ensure_cosyvoice3_prefix(self, tts_text):
+        if not isinstance(self, CosyVoice3):
+            return tts_text
+        if isinstance(tts_text, Generator):
+            def prefixed_generator():
+                first = True
+                for chunk in tts_text:
+                    if first:
+                        chunk = ensure_cosyvoice3_prefix(chunk)
+                        first = False
+                    yield chunk
+            return prefixed_generator()
+        return ensure_cosyvoice3_prefix(tts_text)
+
     def extract_spk_embedding(self, prompt_wav):
         return self.frontend._extract_spk_embedding(prompt_wav)
 
@@ -121,6 +136,8 @@ class CosyVoice:
         prompt_text = prompt_text or ''
         blended_embedding = self.blend_spk_embeddings(prompt_wav_a, prompt_wav_b, weight_a=weight_a, method=blend_method)
         use_cross_lingual = prompt_source == 'cross_lingual' or prompt_text.strip() == ''
+        if use_cross_lingual:
+            tts_text = self._ensure_cosyvoice3_prefix(tts_text)
         prompt_wav = prompt_wav_b if prompt_source == 'b' else prompt_wav_a
         prompt_text = self.frontend.text_normalize(prompt_text, split=False, text_frontend=text_frontend)
         for i in tqdm(self.frontend.text_normalize(tts_text, split=True, text_frontend=text_frontend)):
@@ -188,6 +205,14 @@ class CosyVoice:
                 start_time = time.time()
 
     def inference_zero_shot(self, tts_text, prompt_text, prompt_wav, zero_shot_spk_id='', stream=False, speed=1.0, text_frontend=True):
+        prompt_text = prompt_text or ''
+        if prompt_text.strip() == '':
+            has_prompt_text = False
+            if zero_shot_spk_id != '':
+                stored_prompt_text = self.frontend.spk2info.get(zero_shot_spk_id, {}).get('prompt_text')
+                has_prompt_text = stored_prompt_text is not None and stored_prompt_text.shape[1] > 0
+            if not has_prompt_text:
+                tts_text = self._ensure_cosyvoice3_prefix(tts_text)
         prompt_text = self.frontend.text_normalize(prompt_text, split=False, text_frontend=text_frontend)
         for i in tqdm(self.frontend.text_normalize(tts_text, split=True, text_frontend=text_frontend)):
             if (not isinstance(i, Generator)) and len(i) < 0.5 * len(prompt_text):
@@ -202,6 +227,7 @@ class CosyVoice:
                 start_time = time.time()
 
     def inference_cross_lingual(self, tts_text, prompt_wav, zero_shot_spk_id='', stream=False, speed=1.0, text_frontend=True):
+        tts_text = self._ensure_cosyvoice3_prefix(tts_text)
         for i in tqdm(self.frontend.text_normalize(tts_text, split=True, text_frontend=text_frontend)):
             model_input = self.frontend.frontend_cross_lingual(i, prompt_wav, self.sample_rate, zero_shot_spk_id)
             start_time = time.time()

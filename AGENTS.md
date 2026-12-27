@@ -89,8 +89,9 @@ The web UI exposes a `Voice blend` inference mode with three methods:
 The reusable helpers live in `cosyvoice/cli/voice_blend.py`. The `CosyVoice` class
 provides `extract_spk_embedding`, `blend_spk_embeddings`, `add_blended_spk`,
 `inference_zero_shot_blend`, `inference_vc_blend`, and `inference_zero_shot_concat`.
-For CosyVoice 3, cross-lingual conditioning still requires the
-`You are a helpful assistant.<|endofprompt|>` prefix in the synthesis text.
+For CosyVoice 3, cross-lingual conditioning automatically prepends the
+`You are a helpful assistant.<|endofprompt|>` prefix to the synthesis text when it
+is missing.
 
 ## Development and validation
 

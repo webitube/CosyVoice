@@ -25,6 +25,15 @@ import torch
 
 IGNORE_ID = -1
 
+COSYVOICE3_PROMPT_PREFIX = 'You are a helpful assistant.<|endofprompt|>'
+
+
+def ensure_cosyvoice3_prefix(text):
+    """Prepend the CosyVoice 3 prompt prefix when it is missing."""
+    if COSYVOICE3_PROMPT_PREFIX in text:
+        return text
+    return COSYVOICE3_PROMPT_PREFIX + text
+
 instruct_list = ["You are a helpful assistant. 请用广东话表达。<|endofprompt|>",
                  "You are a helpful assistant. 请用东北话表达。<|endofprompt|>",
                  "You are a helpful assistant. 请用甘肃话表达。<|endofprompt|>",

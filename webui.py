@@ -21,6 +21,7 @@ import librosa
 import numpy as np
 import torch
 import torchaudio
+from gradio.themes.utils.fonts import LocalFont
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.append("{}/third_party/Matcha-TTS".format(ROOT_DIR))
@@ -46,8 +47,8 @@ instruct_dict = {
     "2. Enter prompt text for Voice A and Voice B as needed\n"
     "3. Choose a blend method and adjust its options\n"
     "4. Click the generate audio button\n"
-    "Note: for CosyVoice 3, cross-lingual conditioning requires the "
-    "'You are a helpful assistant.<|endofprompt|>' prefix in the synthesis text",
+    "Note: for CosyVoice 3, the 'You are a helpful assistant.<|endofprompt|>' prefix "
+    "is added automatically for cross-lingual conditioning when missing",
 }
 stream_mode_list = [("No", False), ("Yes", True)]
 blend_method_list = [
@@ -71,6 +72,23 @@ spk_label_map = {
     "韩语女": "Korean Female",
 }
 max_val = 0.8
+
+# Gradio 5.4.0's default theme treats system font names as local font files,
+# which causes 404 requests for ui-sans-serif/system-ui woff2 files.
+theme = gr.themes.Default(
+    font=(
+        LocalFont("IBM Plex Sans"),
+        gr.themes.Font("ui-sans-serif"),
+        gr.themes.Font("system-ui"),
+        gr.themes.Font("sans-serif"),
+    ),
+    font_mono=(
+        LocalFont("IBM Plex Mono"),
+        gr.themes.Font("ui-monospace"),
+        gr.themes.Font("Consolas"),
+        gr.themes.Font("monospace"),
+    ),
+)
 
 
 def get_spk_choices(spks):
@@ -284,7 +302,14 @@ def generate_audio(
 
 
 def main():
-    with gr.Blocks() as demo:
+    with gr.Blocks(
+        theme=theme,
+        css="""
+        .inference-section { gap: 0 !important; }
+        .inference-section > .inference-config,
+        .inference-section > .inference-steps { margin-top: 0 !important; margin-bottom: 0 !important; }
+        """,
+    ) as demo:
         gr.Markdown(
             "### Repository [CosyVoice](https://github.com/FunAudioLLM/CosyVoice) \
                     Pre-trained models [CosyVoice-300M](https://www.modelscope.cn/models/iic/CosyVoice-300M) \
@@ -299,37 +324,52 @@ def main():
             label="Enter text to synthesize",
             lines=1,
             value="I am a new generative speech model launched by the Tongyi Lab Speech Team, providing comfortable and natural speech synthesis capabilities.",
+            info="Text to synthesize. For Voice blend, this is the text spoken in the blended voice.",
         )
-        with gr.Row():
-            mode_checkbox_group = gr.Radio(
-                choices=inference_mode_list,
-                label="Select inference mode",
-                value=inference_mode_list[0],
-            )
-            instruction_text = gr.Text(
-                label="Steps", value=instruct_dict[inference_mode_list[0]], scale=0.5
-            )
-            sft_dropdown = gr.Dropdown(
-                choices=get_spk_choices(sft_spk),
-                label="Select pre-trained voice",
-                value=sft_spk[0],
-                scale=0.25,
-            )
-            stream = gr.Radio(
-                choices=stream_mode_list,
-                label="Streaming inference",
-                value=stream_mode_list[0][1],
-            )
-            speed = gr.Number(
-                value=1,
-                label="Speed (non-streaming only)",
-                minimum=0.5,
-                maximum=2.0,
-                step=0.1,
-            )
-            with gr.Column(scale=0.25):
-                seed_button = gr.Button(value="\U0001f3b2")
-                seed = gr.Number(value=0, label="Random seed")
+        with gr.Column(elem_classes=["inference-section"]):
+            with gr.Row(elem_classes=["inference-config"]):
+                mode_checkbox_group = gr.Radio(
+                    choices=inference_mode_list,
+                    label="Select inference mode",
+                    value=inference_mode_list[0],
+                    info="Choose the inference mode. Voice blend combines two reference voices.",
+                )
+                sft_dropdown = gr.Dropdown(
+                    choices=get_spk_choices(sft_spk),
+                    label="Select pre-trained voice",
+                    value=sft_spk[0],
+                    scale=0.25,
+                    info="Pre-trained voice used by Pre-trained voice and Natural language control modes.",
+                )
+                stream = gr.Radio(
+                    choices=stream_mode_list,
+                    label="Streaming inference",
+                    value=stream_mode_list[0][1],
+                    info="Stream audio chunks as they are generated. Speed control only works when streaming is off.",
+                )
+                speed = gr.Number(
+                    value=1,
+                    label="Speed (non-streaming only)",
+                    minimum=0.5,
+                    maximum=2.0,
+                    step=0.1,
+                    info="Playback speed for non-streaming inference (0.5x to 2.0x).",
+                )
+                with gr.Column(scale=0.25):
+                    seed_button = gr.Button(value="\U0001f3b2")
+                    seed = gr.Number(
+                        value=0,
+                        label="Random seed",
+                        info="Random seed for reproducible generation. Use the dice button to randomize.",
+                    )
+            with gr.Column(elem_classes=["inference-steps"]):
+                instruction_text = gr.Textbox(
+                    label="Steps",
+                    value=instruct_dict[inference_mode_list[0]],
+                    lines=4,
+                    max_lines=10,
+                    interactive=False,
+                )
 
         with gr.Row():
             prompt_wav_upload = gr.Audio(
@@ -345,6 +385,9 @@ def main():
             lines=1,
             placeholder="Please enter prompt text matching the prompt audio content; automatic recognition is not supported yet...",
             value="",
+            info="Transcript of Voice A prompt audio. Required for 3s quick clone; used as Voice A "
+            "prompt text in Voice blend. For CosyVoice 3, include the "
+            "'You are a helpful assistant.<|endofprompt|>' prefix.",
         )
         with gr.Group(visible=False) as blend_method_group:
             gr.Markdown(
@@ -355,6 +398,8 @@ def main():
                 choices=blend_method_list,
                 label="Voice blend method",
                 value=blend_method_list[0],
+                info="Embedding interpolation blends speaker embeddings; Voice conversion "
+                "synthesizes with Voice A then converts to Voice B; Audio concatenation joins both prompt clips.",
             )
         with gr.Group(visible=False) as blend_voice_b_group:
             with gr.Row():
@@ -373,6 +418,9 @@ def main():
                 lines=1,
                 placeholder="Please enter prompt text matching Voice B prompt audio content...",
                 value="",
+                info="Transcript of Voice B prompt audio. Used by embedding interpolation (Voice B prompt "
+                "source) and audio concatenation. For CosyVoice 3, include the "
+                "'You are a helpful assistant.<|endofprompt|>' prefix.",
             )
         with gr.Group(visible=False) as blend_embedding_group:
             with gr.Row():
@@ -382,16 +430,19 @@ def main():
                     value=0.5,
                     step=0.05,
                     label="Voice A weight (embedding interpolation)",
+                    info="Weight of Voice A in the blended embedding. 0.0 is Voice B only; 0.5 is an even blend; 1.0 is Voice A only.",
                 )
                 blend_interp_method = gr.Radio(
                     choices=blend_interp_method_list,
                     label="Embedding interpolation method",
                     value=blend_interp_method_list[0][1],
+                    info="Linear is a weighted average; SLERP interpolates along the embedding sphere.",
                 )
                 blend_prompt_source = gr.Radio(
                     choices=blend_prompt_source_list,
                     label="Prompt tokens source (embedding interpolation)",
                     value=blend_prompt_source_list[0][1],
+                    info="Which voice supplies prompt speech tokens and prompt text. Cross-lingual drops prompt tokens/text.",
                 )
         with gr.Group(visible=False) as blend_concat_group:
             blend_pause = gr.Number(
@@ -400,12 +451,14 @@ def main():
                 minimum=0.0,
                 maximum=5.0,
                 step=0.1,
+                info="Silence inserted between the Voice A and Voice B prompt clips.",
             )
         instruct_text = gr.Textbox(
             label="Enter instruct text",
             lines=1,
             placeholder="Please enter instruct text.",
             value="",
+            info="Instruction text for Natural language control mode.",
         )
 
         generate_button = gr.Button("Generate audio")
@@ -464,6 +517,27 @@ def main():
                 blend_concat_group,
             ],
         )
+
+    # Gradio 5.4.0 only populates named_endpoints in /info, but UI events call
+    # endpoints by numeric fn_index and look them up in unnamed_endpoints. Mirror
+    # each named endpoint into unnamed_endpoints to avoid "Too many arguments"
+    # warnings when the frontend validates event payloads.
+    original_get_api_info = demo.get_api_info
+
+    def get_api_info_with_unnamed(all_endpoints=False):
+        api_info = original_get_api_info(all_endpoints=all_endpoints)
+        for dep in demo.config["dependencies"]:
+            api_name = dep.get("api_name")
+            if not api_name:
+                continue
+            key = api_name if api_name.startswith("/") else "/{}".format(api_name)
+            if key in api_info["named_endpoints"]:
+                api_info["unnamed_endpoints"][str(dep["id"])] = api_info[
+                    "named_endpoints"
+                ][key]
+        return api_info
+
+    demo.get_api_info = get_api_info_with_unnamed
     demo.queue(max_size=4, default_concurrency_limit=2)
     demo.launch(server_name="0.0.0.0", server_port=args.port)
 

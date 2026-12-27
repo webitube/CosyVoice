@@ -198,8 +198,9 @@ are available.
      prompt text. This keeps the selected voice's pacing and cadence while the
      blended embedding controls timbre.
    - **Cross-lingual**: drop the prompt text and prompt speech tokens from the LLM
-     and use Voice A's acoustic prompt. For CosyVoice 3, the synthesis text must
-     still contain the `You are a helpful assistant.<|endofprompt|>` prefix.
+     and use Voice A's acoustic prompt. For CosyVoice 3, the required
+     `You are a helpful assistant.<|endofprompt|>` prefix is added automatically
+     when missing.
 
    The blended embedding is L2-normalized. If the two embeddings are nearly
    antiparallel and cancel out, the code falls back to Voice A's embedding.
@@ -221,8 +222,9 @@ are available.
    prompt audio must stay within the 30-second prompt limit.
 
 For CosyVoice 3, any cross-lingual conditioning path (the **Cross-lingual** prompt
-source, or an empty prompt text) requires the
-`You are a helpful assistant.<|endofprompt|>` prefix in the synthesis text.
+source, or an empty prompt text) automatically prepends the
+`You are a helpful assistant.<|endofprompt|>` prefix to the synthesis text when it
+is missing.
 
 Once you find a blend you like, generate a clean reference clip and reuse it as a
 normal prompt audio for low-latency streaming. For embedding interpolation you can

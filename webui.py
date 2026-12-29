@@ -21,6 +21,7 @@ import librosa
 import numpy as np
 import torch
 import torchaudio
+from gradio import networking as gradio_networking
 from gradio.themes.utils.fonts import LocalFont
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -302,6 +303,17 @@ def generate_audio(
 
 
 def main():
+    # Only offer modes the loaded model can actually serve: SFT voices come
+    # from spk2info.pt, and natural language control is implemented only for
+    # CosyVoice 1 (CosyVoice2/3 use inference_instruct2 with prompt audio).
+    has_sft_spk = bool(sft_spk) and sft_spk[0] != ""
+    available_modes = list(inference_mode_list)
+    if not has_sft_spk:
+        available_modes.remove("Pre-trained voice")
+    if not has_sft_spk or cosyvoice.__class__.__name__ != "CosyVoice":
+        available_modes.remove("Natural language control")
+    default_mode = available_modes[0]
+
     with gr.Blocks(
         theme=theme,
         css="""
@@ -329,9 +341,9 @@ def main():
         with gr.Column(elem_classes=["inference-section"]):
             with gr.Row(elem_classes=["inference-config"]):
                 mode_checkbox_group = gr.Radio(
-                    choices=inference_mode_list,
+                    choices=available_modes,
                     label="Select inference mode",
-                    value=inference_mode_list[0],
+                    value=default_mode,
                     info="Choose the inference mode. Voice blend combines two reference voices.",
                 )
                 sft_dropdown = gr.Dropdown(
@@ -365,7 +377,7 @@ def main():
             with gr.Column(elem_classes=["inference-steps"]):
                 instruction_text = gr.Textbox(
                     label="Steps",
-                    value=instruct_dict[inference_mode_list[0]],
+                    value=instruct_dict[default_mode],
                     lines=4,
                     max_lines=10,
                     interactive=False,
@@ -538,6 +550,18 @@ def main():
         return api_info
 
     demo.get_api_info = get_api_info_with_unnamed
+    # Gradio's launch() self-check probes local_url with a 3s timeout. When
+    # bound to 0.0.0.0 Gradio uses "localhost", which resolves to ::1 first
+    # on Windows and stalls ~2s before falling back to IPv4, so the check can
+    # time out. Probe the IPv4 loopback address the server actually binds.
+    original_url_ok = gradio_networking.url_ok
+
+    def url_ok_ipv4(url):
+        if url.startswith(("http://localhost:", "https://localhost:")):
+            url = url.replace("://localhost:", "://127.0.0.1:", 1)
+        return original_url_ok(url)
+
+    gradio_networking.url_ok = url_ok_ipv4
     demo.queue(max_size=4, default_concurrency_limit=2)
     demo.launch(server_name="0.0.0.0", server_port=args.port)
 
@@ -552,7 +576,9 @@ if __name__ == "__main__":
         help="local path or modelscope repo id",
     )
     args = parser.parse_args()
+    print(f"Loading model from {args.model_dir}...", flush=True)
     cosyvoice = AutoModel(model_dir=args.model_dir)
+    print("Model loaded, starting web UI...", flush=True)
 
     sft_spk = cosyvoice.list_available_spks()
     if len(sft_spk) == 0:

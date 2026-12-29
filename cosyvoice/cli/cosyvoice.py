@@ -23,7 +23,7 @@ from cosyvoice.cli.model import CosyVoiceModel, CosyVoice2Model, CosyVoice3Model
 from cosyvoice.cli.voice_blend import blend_embeddings, combine_prompt_texts, concatenate_audio_files, save_waveform_to_temp_wav
 from cosyvoice.utils.file_utils import logging
 from cosyvoice.utils.class_utils import get_model_type
-from cosyvoice.utils.common import ensure_cosyvoice3_prefix
+from cosyvoice.utils.common import COSYVOICE3_PROMPT_PREFIX, ensure_cosyvoice3_prefix
 
 
 class CosyVoice:
@@ -196,6 +196,11 @@ class CosyVoice:
     def inference_sft(self, tts_text, spk_id, stream=False, speed=1.0, text_frontend=True):
         for i in tqdm(self.frontend.text_normalize(tts_text, split=True, text_frontend=text_frontend)):
             model_input = self.frontend.frontend_sft(i, spk_id)
+            if isinstance(self, CosyVoice3):
+                # CosyVoice3 LLM requires the <|endofprompt|> marker in prompt_text
+                prompt_text, prompt_text_len = self.frontend._extract_text_token(COSYVOICE3_PROMPT_PREFIX)
+                model_input['prompt_text'] = prompt_text
+                model_input['prompt_text_len'] = prompt_text_len
             start_time = time.time()
             logging.info('synthesis text {}'.format(i))
             for model_output in self.model.tts(**model_input, stream=stream, speed=speed):
